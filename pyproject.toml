@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "webprobe"
+version = "0.1.0"
+description = "Authorized web security assessment toolkit: security headers, cookie flags, TLS inspection, reflected XSS and SQLi detection, attack-surface crawling. Detection only."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "EityQ" }]
+
+[project.scripts]
+webprobe = "webprobe.cli:main"
+
+[tool.setuptools]
+packages = ["webprobe"]
