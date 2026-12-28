@@ -2,12 +2,16 @@
 
 Routes model the shapes webprobe checks for: a page with full
 security headers, a bare one, reflected parameters (escaped,
-unescaped, attribute and script contexts), an error-based SQLi
-endpoint plus a safe one, cookie variants, and a small link/form
-graph for the crawler.
+unescaped, attribute, script and JSON contexts, plus Referer and
+User-Agent header reflection), error-based and blind SQLi endpoints
+plus safe variants, cookie variants, a small link/form graph for
+the crawler, a parameter-discovery page, and exposed sensitive
+paths whose dummy contents must never appear in tool output.
 """
 
 import html
+import itertools
+import json
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +34,14 @@ MYSQL_ERROR = ("<html><body>You have an error in your SQL syntax; "
                "check the manual that corresponds to your MySQL server "
                "version for the right syntax to use near ''' at line 1"
                "</body></html>")
+# Dummy secrets for the exposure routes. Tests assert these strings
+# never appear in webprobe output: status and length only.
+DUMMY_ENV = "DB_PASSWORD=fixture-dummy-secret\nAPI_KEY=fixture-dummy-key\n"
+DUMMY_GIT_CONFIG = ("[core]\n\trepositoryformatversion = 0\n"
+                    "[remote \"origin\"]\n"
+                    "\turl = https://fixture.invalid/repo.git\n")
+_FALSE_CONDITIONS = ("1=2", "2<1", "'a'='b", "'1'='2", "'2'<'1")
+_request_counter = itertools.count(1)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -96,6 +108,77 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(RESULTS_PAGE)
         elif path == "/safe-search":
             self._send(RESULTS_PAGE)
+        elif path == "/blind-search" or path == "/blind-safe":
+            # Boolean-dependent results with a volatile comment on
+            # every response (request counter + long hex token), so
+            # blind comparison has to normalize or tolerate noise.
+            # No DBMS error: error-based detection sees nothing here.
+            volatile = ("<!-- req %d token %032x -->"
+                        % (next(_request_counter),
+                           next(_request_counter) * 2654435761))
+            value = params.get("id", "")
+            if path == "/blind-search" and any(
+                    condition in value
+                    for condition in _FALSE_CONDITIONS):
+                self._send(EMPTY_PAGE.replace("</body>",
+                                              volatile + "</body>"))
+            else:
+                self._send(RESULTS_PAGE.replace("</body>",
+                                                volatile + "</body>"))
+        elif path == "/reflect-headers":
+            self._send(
+                "<html><body><p>referer: %s</p><p>agent: %s</p>"
+                "</body></html>"
+                % (self.headers.get("Referer", "(none)"),
+                   self.headers.get("User-Agent", "(none)")))
+        elif path == "/reflect-json":
+            self._send(json.dumps({"q": params.get("q", ""),
+                                   "results": []}),
+                       content_type="application/json")
+        elif path == "/reflect-json-raw":
+            # Hand-built JSON with the value interpolated raw: the
+            # marker's quote breaks out of the string.
+            self._send('{"q": "%s", "results": []}'
+                       % params.get("q", ""),
+                       content_type="application/json")
+        elif path == "/params-page":
+            self._send(
+                "<html><body>"
+                '<form action="/search" method="get">'
+                '<input name="q" type="search">'
+                '<select name="category"><option>all</option></select>'
+                '<textarea name="notes"></textarea>'
+                "</form>"
+                '<form action="/login" method="post">'
+                '<input name="username" type="text">'
+                '<input name="password" type="password">'
+                "</form>"
+                "<script>"
+                "fetch('/api/items?sort=asc&page=2');"
+                "$.ajax({url: '/api/search', method: 'POST',"
+                " data: {term: q, limit: 10}});"
+                "var fd = new FormData(); fd.append('avatar', file);"
+                "var qs = new URLSearchParams(); qs.set('filter', 'x');"
+                "fetch('/api/posts', {method: 'POST',"
+                " body: JSON.stringify({title: t, draft: true})});"
+                "</script>"
+                "</body></html>")
+        elif path == "/api-json":
+            self._send(json.dumps({
+                "user": {"name": "fixture", "email": "f@example.com"},
+                "items": [{"id": 1, "total": 3}],
+                "page": 1}),
+                content_type="application/json")
+        elif path == "/.env":
+            self._send(DUMMY_ENV, content_type="text/plain")
+        elif path == "/.git/config":
+            self._send(DUMMY_GIT_CONFIG, content_type="text/plain")
+        elif path in ("/security.txt", "/.well-known/security.txt"):
+            self._send("Contact: mailto:security@example.com\n",
+                       content_type="text/plain")
+        elif path == "/robots.txt":
+            self._send("User-agent: *\nDisallow: /admin/\n",
+                       content_type="text/plain")
         elif path == "/":
             self._send(
                 "<html><body>"
