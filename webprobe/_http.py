@@ -105,21 +105,37 @@ def header_value(headers, name, default=None):
     return values[0] if values else default
 
 
-def fetch(url, timeout=DEFAULT_TIMEOUT, max_bytes=MAX_RESPONSE_BYTES):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so the 3xx itself comes back as the response."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch(url, timeout=DEFAULT_TIMEOUT, max_bytes=MAX_RESPONSE_BYTES,
+          headers=None, follow_redirects=True):
     """GET a URL once and return a plain response dict.
 
-    Redirects are followed by urllib. HTTP error statuses are data,
-    not exceptions: a 500 page is exactly what some checks look at.
-    Transport failures raise FetchError with a one-line message.
-    The body read is capped at max_bytes so a hostile or broken
-    server cannot exhaust memory.
+    Redirects are followed by urllib unless follow_redirects is
+    False, in which case a 3xx is returned as-is (the exposure check
+    needs the real status, not wherever a login redirect lands).
+    Extra request headers may be passed as a dict; they override the
+    defaults, which is how the XSS probe tests header reflection.
+    HTTP error statuses are data, not exceptions: a 500 page is
+    exactly what some checks look at. Transport failures raise
+    FetchError with a one-line message. The body read is capped at
+    max_bytes so a hostile or broken server cannot exhaust memory.
     """
     validate_url(url)
-    request = urllib.request.Request(
-        url, headers={"User-Agent": USER_AGENT,
-                      "Accept": "text/html, */*;q=0.5"})
+    request_headers = {"User-Agent": USER_AGENT,
+                       "Accept": "text/html, */*;q=0.5"}
+    if headers:
+        request_headers.update(headers)
+    request = urllib.request.Request(url, headers=request_headers)
+    opener = (urllib.request.build_opener() if follow_redirects
+              else urllib.request.build_opener(_NoRedirect))
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return _read_response(response, max_bytes)
     except urllib.error.HTTPError as exc:
         # An HTTP status came back; treat it as a normal response.
