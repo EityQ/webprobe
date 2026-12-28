@@ -13,7 +13,8 @@ import unittest
 from fixture_server import FixtureServer
 from webprobe import cli
 
-COMMANDS = ("headers", "cookies", "tls", "xss", "sqli", "crawl", "scan")
+COMMANDS = ("headers", "cookies", "tls", "xss", "sqli", "crawl",
+            "params", "exposure", "scan")
 
 
 def run(argv):
@@ -66,6 +67,8 @@ class TestAuthorizationGate(unittest.TestCase):
             "xss": "https://example.com/search?q=test",
             "sqli": "https://example.com/item?id=1",
             "crawl": "https://example.com",
+            "params": "https://example.com/search",
+            "exposure": "https://example.com",
             "scan": "https://example.com",
         }
         for command in COMMANDS:
@@ -124,6 +127,69 @@ class TestAgainstFixture(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual(data["verdict"], "possible SQL injection")
         self.assertEqual(data["requests"], 4)
+
+    def test_xss_headers_flag(self):
+        code, out, _err = run(
+            ["xss", self.server.url("/reflect-headers?q=test"),
+             "--headers", "--authorized"])
+        self.assertEqual(code, 0)
+        self.assertIn("referer header", out)
+        self.assertIn("user-agent header", out)
+        self.assertIn("Referer header reflected unescaped", out)
+        code, out, _err = run(
+            ["xss", self.server.url("/reflect-json?q=test"),
+             "--authorized", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["context"], "json string")
+        self.assertTrue(data["escaped"])
+
+    def test_sqli_blind_flag(self):
+        code, out, _err = run(
+            ["sqli", self.server.url("/blind-search?id=1"),
+             "--blind", "--authorized"])
+        self.assertEqual(code, 0)
+        self.assertIn("blind pairs", out)
+        self.assertIn("blind differential confirmed", out)
+        code, out, _err = run(
+            ["sqli", self.server.url("/blind-search?id=1"),
+             "--blind", "--authorized", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["requests"], 9)
+        self.assertEqual(data["blind_result"]["pairs_total"], 3)
+
+    def test_params_text_and_json(self):
+        code, out, _err = run(
+            ["params", self.server.url("/params-page"), "--authorized"])
+        self.assertEqual(code, 0)
+        self.assertIn("form", out)
+        self.assertIn("script", out)
+        self.assertIn("username", out)
+        self.assertIn("avatar", out)
+        code, out, _err = run(
+            ["params", self.server.url("/api-json"),
+             "--authorized", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertIn("email", data["sources"]["json"])
+
+    def test_exposure_text_and_json_never_prints_body(self):
+        code, out, _err = run(
+            ["exposure", self.server.url("/insecure"), "--authorized"])
+        self.assertEqual(code, 0)
+        self.assertIn("/.env", out)
+        self.assertIn("exposed", out)
+        self.assertIn("public", out)
+        self.assertNotIn("fixture-dummy-secret", out)
+        self.assertNotIn("repositoryformatversion", out)
+        code, out, _err = run(
+            ["exposure", self.server.url("/"), "--authorized", "--json"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("fixture-dummy", out)
+        data = json.loads(out)
+        self.assertEqual(sorted(data["exposed"]),
+                         ["/.env", "/.git/config"])
 
     def test_crawl_text(self):
         code, out, _err = run(["crawl", self.server.url("/"),
