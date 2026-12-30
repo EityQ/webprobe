@@ -245,6 +245,8 @@ never a traceback.
 
 ## Tests
 
+Full list of every test case: [TESTS.md](TESTS.md)
+
 ```bash
 python -m unittest discover -s tests
 ```
